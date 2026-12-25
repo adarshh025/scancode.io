@@ -20,6 +20,7 @@
 # ScanCode.io is a free software code scanning tool from nexB Inc. and others.
 # Visit https://github.com/aboutcode-org/scancode.io for support and download.
 
+import json
 from pathlib import Path
 
 from django.test import TestCase
@@ -328,3 +329,90 @@ class ScanPipeJsTest(TestCase):
         for ext in js._js_extensions:
             basename, extension = js.get_js_map_basename_and_extension(f"file{ext}")
             self.assertEqual(("file", ext), (basename, extension))
+
+    def test_scanpipe_pipes_js_get_map_sources_include_single_segment(self):
+        map_path = self.project1.codebase_path / "to/pkg/bundle.js.map"
+        map_path.parent.mkdir(parents=True)
+        map_path.write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": [
+                        "styles.scss",
+                        "././styles.scss",
+                        "../src/queue.ts",
+                        "src/old/../new.ts",
+                        "webpack:///./ignored.js",
+                        ".",
+                        "",
+                        None,
+                        123,
+                    ],
+                }
+            )
+        )
+        pipes.collect_and_create_codebase_resources(self.project1)
+        to_resource = self.project1.codebaseresources.get(path="to/pkg/bundle.js.map")
+
+        self.assertEqual(
+            ["src/queue.ts", "src/new.ts"], js.get_map_sources(to_resource)
+        )
+        self.assertEqual(
+            ["styles.scss", "src/queue.ts", "src/new.ts"],
+            js.get_map_sources(to_resource, include_single_segment=True),
+        )
+
+    def test_scanpipe_pipes_js_get_matches_by_source_paths(self):
+        map_path = self.project1.codebase_path / "to/pkg/bundle.js.map"
+        map_path.parent.mkdir(parents=True)
+        map_path.write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": [
+                        "styles.scss",
+                        "../src/queue.ts",
+                        "../node_modules/tslib/tslib.es6.js",
+                        "index.ts",
+                        "missing.ts",
+                    ],
+                }
+            )
+        )
+        from_paths = [
+            "from/repo/styles.scss",
+            "from/repo/src/queue.ts",
+            # Partial suffix only: must NOT match node_modules/tslib/tslib.es6.js
+            "from/repo/other/tslib.es6.js",
+            # Ambiguous single-segment matches: must NOT pick one arbitrarily
+            "from/repo/a/index.ts",
+            "from/repo/b/index.ts",
+        ]
+        for rel_path in from_paths:
+            full_path = self.project1.codebase_path / rel_path
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+            full_path.write_text("// src")
+
+        pipes.collect_and_create_codebase_resources(self.project1)
+        to_map = self.project1.codebaseresources.get(path="to/pkg/bundle.js.map")
+        from_resources = self.project1.codebaseresources.files().from_codebase()
+        from_index = build_index(
+            from_resources.values_list("id", "path"), with_subpaths=True
+        )
+
+        matches, unmapped = js.get_matches_by_source_paths(
+            to_map, from_index, from_resources
+        )
+        matched_paths = [resource.path for resource, _ in matches]
+        self.assertEqual(
+            ["from/repo/styles.scss", "from/repo/src/queue.ts"],
+            matched_paths,
+        )
+        self.assertEqual(
+            [
+                "node_modules/tslib/tslib.es6.js",
+                "index.ts",
+                "missing.ts",
+            ],
+            unmapped,
+        )

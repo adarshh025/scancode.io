@@ -1255,6 +1255,112 @@ class ScanPipeD2DPipesTest(TestCase):
         self.assertEqual(from_resource, relation[0].from_resource)
         self.assertEqual(from_resource, relation[1].from_resource)
 
+    def test_scanpipe_pipes_d2d_map_javascript_by_source_paths_full_match(self):
+        to_dir = self.project1.codebase_path / "to/pkg/dist"
+        to_dir.mkdir(parents=True)
+        (to_dir / "carbon-addons-iot-react.css.map").write_text(
+            json.dumps({"version": 3, "sources": ["styles.scss"]})
+        )
+        (to_dir / "bundle.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": [
+                        "../src/queue.ts",
+                        "../src/error.ts",
+                    ],
+                }
+            )
+        )
+        for rel_path in [
+            "from/repo/styles.scss",
+            "from/repo/src/queue.ts",
+            "from/repo/src/error.ts",
+        ]:
+            full_path = self.project1.codebase_path / rel_path
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+            full_path.write_text("// source")
+
+        pipes.collect_and_create_codebase_resources(self.project1)
+        d2d.map_javascript(self.project1)
+
+        css_map = self.project1.codebaseresources.get(
+            path="to/pkg/dist/carbon-addons-iot-react.css.map"
+        )
+        bundle_map = self.project1.codebaseresources.get(
+            path="to/pkg/dist/bundle.js.map"
+        )
+        self.assertEqual(flag.MAPPED, css_map.status)
+        self.assertEqual(flag.MAPPED, bundle_map.status)
+        self.assertEqual(3, self.project1.codebaserelations.count())
+
+    def test_scanpipe_pipes_d2d_map_javascript_by_source_paths_partial_match(self):
+        to_dir = self.project1.codebase_path / "to/pkg/dist"
+        to_dir.mkdir(parents=True)
+        (to_dir / "bundle.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": [
+                        "../src/queue.ts",
+                        "../node_modules/tslib/tslib.es6.js",
+                    ],
+                }
+            )
+        )
+        src_file = self.project1.codebase_path / "from/repo/src/queue.ts"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text("// queue")
+
+        pipes.collect_and_create_codebase_resources(self.project1)
+        d2d.map_javascript(self.project1)
+
+        bundle_map = self.project1.codebaseresources.get(
+            path="to/pkg/dist/bundle.js.map"
+        )
+        self.assertEqual(flag.REQUIRES_REVIEW, bundle_map.status)
+        self.assertEqual(1, self.project1.codebaserelations.count())
+
+    def test_scanpipe_pipes_d2d_map_javascript_by_source_paths_no_match(self):
+        to_dir = self.project1.codebase_path / "to/pkg/dist"
+        to_dir.mkdir(parents=True)
+        (to_dir / "bundle.js.map").write_text(
+            json.dumps({"version": 3, "sources": ["../src/missing.ts"]})
+        )
+        pipes.collect_and_create_codebase_resources(self.project1)
+        d2d.map_javascript(self.project1)
+
+        bundle_map = self.project1.codebaseresources.get(
+            path="to/pkg/dist/bundle.js.map"
+        )
+        self.assertEqual(flag.NO_STATUS, bundle_map.status)
+        self.assertEqual(0, self.project1.codebaserelations.count())
+
+    def test_scanpipe_pipes_d2d_map_javascript_skips_path_fallback_with_content(self):
+        to_dir = self.project1.codebase_path / "to/pkg/dist"
+        to_dir.mkdir(parents=True)
+        (to_dir / "bundle.js.map").write_text(
+            json.dumps(
+                {
+                    "version": 3,
+                    "sources": ["../src/queue.ts"],
+                    "sourcesContent": ["// completely different embedded content"],
+                }
+            )
+        )
+        src_file = self.project1.codebase_path / "from/repo/src/queue.ts"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text("// different repository implementation")
+
+        pipes.collect_and_create_codebase_resources(self.project1)
+        d2d.map_javascript(self.project1)
+
+        bundle_map = self.project1.codebaseresources.get(
+            path="to/pkg/dist/bundle.js.map"
+        )
+        self.assertEqual(flag.NO_STATUS, bundle_map.status)
+        self.assertEqual(0, self.project1.codebaserelations.count())
+
     @mock.patch("scanpipe.pipes.purldb.PURLDB_API_URL", "http://example.com/api/")
     @mock.patch("scanpipe.pipes.purldb.match_resources")
     @mock.patch("scanpipe.pipes.purldb.request_get")

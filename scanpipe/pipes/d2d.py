@@ -965,10 +965,22 @@ def _map_javascript_resource(
     to_map, to_resources_minified, from_resources_index, from_resources
 ):
     matches = js.get_matches_by_sha1(to_map, from_resources)
+    unmapped_sources = []
 
     # Use diff_ratio if no sha1 match is found.
     if not matches:
         matches = js.get_matches_by_ratio(to_map, from_resources_index, from_resources)
+
+    # Fall back to resolving declared "sources" paths only when sourcesContent
+    # is absent or empty (common in npm .map files), so conflicting content is
+    # never overridden by a filename/path match.
+    if not matches and not any(js.get_map_sources_content(to_map)):
+        matches, unmapped_sources = js.get_matches_by_source_paths(
+            to_map, from_resources_index, from_resources
+        )
+
+    if not matches:
+        return
 
     transpiled = [to_map]
     if minified_resource := js.get_minified_resource(
@@ -977,6 +989,7 @@ def _map_javascript_resource(
     ):
         transpiled.append(minified_resource)
 
+    target_status = flag.REQUIRES_REVIEW if unmapped_sources else flag.MAPPED
     for resource in transpiled:
         for match, extra_data in matches:
             pipes.make_relation(
@@ -985,7 +998,7 @@ def _map_javascript_resource(
                 map_type="js_compiled",
                 extra_data=extra_data,
             )
-            resource.update(status=flag.MAPPED)
+        resource.update(status=target_status)
 
 
 def convert_glob_to_regex(glob_pattern):

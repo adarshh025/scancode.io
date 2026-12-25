@@ -22,6 +22,7 @@
 
 import hashlib
 import json
+import posixpath
 from contextlib import suppress
 from pathlib import Path
 
@@ -96,16 +97,26 @@ def load_json_from_file(location):
             return
 
 
-def get_map_sources(map_file):
+def get_map_sources(map_file, include_single_segment=False):
     """Return source paths from a map file."""
     if data := load_json_from_file(map_file.location):
-        sources = data.get("sources", [])
-        sources = [
-            source.rsplit("../", 1)[-1]
-            for source in sources
-            if source and not source.startswith("webpack:///")
-        ]
-        return [source for source in sources if len(Path(source).parts) > 1]
+        sources = data.get("sources")
+        if not isinstance(sources, list):
+            return []
+        normalized = []
+        for source in sources:
+            if (
+                not isinstance(source, str)
+                or not source
+                or source.startswith("webpack:///")
+            ):
+                continue
+            cleaned = posixpath.normpath(source).rsplit("../", 1)[-1].lstrip("/")
+            if cleaned and cleaned != ".":
+                normalized.append(cleaned)
+        if include_single_segment:
+            return list(dict.fromkeys(normalized))
+        return [source for source in normalized if len(Path(source).parts) > 1]
     return []
 
 
@@ -182,6 +193,39 @@ def get_matches_by_ratio(
             matches.append(match)
 
     return matches
+
+
+def get_matches_by_source_paths(to_map, from_resources_index, from_resources):
+    """
+    Resolve each declared source path in ``to_map`` against ``from_resources_index``.
+
+    Return a 2-tuple of ``(matches, unmapped_sources)`` where ``matches`` holds
+    ``(from_resource, extra_data)`` tuples for uniquely resolved full-path
+    matches and ``unmapped_sources`` lists source paths that were missing,
+    ambiguous, or only matched a shorter suffix.
+    """
+    sources = get_map_sources(to_map, include_single_segment=True)
+    if not sources or not len(from_resources_index):
+        return [], sources
+
+    matches = []
+    unmapped_sources = []
+
+    for source in sources:
+        source_segments = len(Path(source).parts)
+        prospect = pathmap.find_paths(source, from_resources_index)
+        if (
+            not prospect
+            or prospect.matched_path_length < source_segments
+            or len(prospect.resource_ids) != 1
+        ):
+            unmapped_sources.append(source)
+            continue
+
+        match = from_resources.get(id=prospect.resource_ids[0])
+        matches.append((match, {"matched_source_path": source}))
+
+    return matches, unmapped_sources
 
 
 def get_minified_resource(map_resource, minified_resources):
